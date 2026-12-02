@@ -1,0 +1,2 @@
+Model,Band,Segment Size,FS,Parameters,Fine Score,Coarse Score
+FCNet,0-3,40000,10000000,323280840,5.727872442272433,5.764102284882721

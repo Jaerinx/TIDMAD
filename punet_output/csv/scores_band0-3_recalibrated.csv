@@ -1,0 +1,2 @@
+Model,Band,Segment Size,FS,Parameters,Fine Score,Coarse Score
+PUNet,0-3,40000,10000000,6968008,-10.083239614018755,0.5829515566159046

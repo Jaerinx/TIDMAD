@@ -1,0 +1,2 @@
+Model,Band,Segment Size,FS,Parameters,Fine Score,Coarse Score
+MovingAvg,0-19,1000000,10000000,0,0.5488965370736643,0.6729208690741485

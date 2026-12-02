@@ -7,7 +7,8 @@ each frequency-split boundary (0, 4, 10, 15) that falls inside the requested ran
 
 If no file range is given, the four frequency bands are trained and scored separately
 (0-3, 4-9, 10-14, 15-19). PUNet and FCNet share seed 42 so each band draws the same
-windows. Scores are written per band as Model, Band, Segment Size, FS, Parameters,
+windows. Each band's score is calibrated so raw SQUID on that band equals 1.0.
+Scores are written per band as Model, Band, Segment Size, FS, Parameters,
 Fine Score, Coarse Score.
 
 Examples:
@@ -221,14 +222,23 @@ def one_second_psd(path, files, channel, start):
     return freqs, power
 
 
-def signal_to_noise(freqs, power, target=0):
-    if target == 0:
+def signal_to_noise(freqs, power, target=None):
+    """SNR at the injected peak. target=None finds the peak; otherwise use that frequency."""
+    if target is None:
         contrast = power[1:-1] - power[:-2] - power[2:]
         center = int(np.argmax(contrast)) + 1
     else:
-        center = int(np.where(freqs == target)[0][0])
-    signal = np.sum(power[center - 1:center + 2])
-    noise = np.sum(power[center - 50:center + 51]) - signal
+        hits = np.where(freqs == target)[0]
+        if len(hits) == 0:
+            raise SystemExit(f"peak frequency {target} not found in PSD frequency grid")
+        center = int(hits[0])
+    # Clamp windows: center < 50 would make power[center-50:] a negative slice.
+    sig_lo = max(0, center - 1)
+    sig_hi = min(len(power), center + 2)
+    noi_lo = max(0, center - 50)
+    noi_hi = min(len(power), center + 51)
+    signal = np.sum(power[sig_lo:sig_hi])
+    noise = np.sum(power[noi_lo:noi_hi]) - signal
     # Guard residual underflow: a zero noise floor would make SNR infinite and
     # then poison the weighted score with NaN.
     if not np.isfinite(noise) or noise <= 0:
@@ -236,24 +246,40 @@ def signal_to_noise(freqs, power, target=0):
     return float(signal / noise), freqs[center]
 
 
-def denoising_score(path, files, coarse):
-    n = SECONDS_PER_FILE * len(files)
+def weighted_lambda(weights, snrs):
+    return float(np.round(np.nansum(weights * snrs) / len(snrs), decimals=2) + 1e-10)
+
+
+def calibrated_score(lam_den, lam_raw):
+    """Per-band score with raw SQUID on the same files calibrated to 1.0."""
+    return 1.0 + math.log(lam_den / lam_raw) / math.log(SCORE_BASE)
+
+
+def denoising_score(denoised_dir, denoised_files, coarse, raw_dir, raw_files):
+    n = SECONDS_PER_FILE * len(denoised_files)
     if coarse:
         n //= 10
     clean_snr = np.zeros(n, dtype=np.float64)
     denoised_snr = np.zeros(n, dtype=np.float64)
-    for i in tqdm(range(n), desc="coarse score" if coarse else "fine score"):
+    raw_snr = np.zeros(n, dtype=np.float64)
+    label = "coarse score" if coarse else "fine score"
+    for i in tqdm(range(n), desc=label):
         second = i * 10 if coarse else i
-        freqs, clean_power = one_second_psd(path, files, 2, second)
+        freqs, clean_power = one_second_psd(denoised_dir, denoised_files, 2, second)
         clean_snr[i], center = signal_to_noise(freqs, clean_power)
-        _, denoised_power = one_second_psd(path, files, 1, second)
+        _, denoised_power = one_second_psd(denoised_dir, denoised_files, 1, second)
         denoised_snr[i] = signal_to_noise(freqs, denoised_power, center)[0]
+        _, squid_power = one_second_psd(raw_dir, raw_files, 1, second)
+        raw_snr[i] = signal_to_noise(freqs, squid_power, center)[0]
     max_clean = np.nanmax(clean_snr)
     if not np.isfinite(max_clean) or max_clean <= 0:
         raise SystemExit("clean SNR is non-positive; cannot compute denoising score")
     weights = clean_snr / max_clean
-    raw = np.round(np.nansum(weights * denoised_snr) / len(denoised_snr), decimals=2) + 1e-10
-    return math.log(raw, SCORE_BASE)
+    lam_den = weighted_lambda(weights, denoised_snr)
+    lam_raw = weighted_lambda(weights, raw_snr)
+    score = calibrated_score(lam_den, lam_raw)
+    log(f"{label}: Lambda_den={lam_den:.6g} Lambda_raw={lam_raw:.6g} score={score:.6f}")
+    return score
 
 
 def score_row(band, sampling_frequency, n_params, fine, coarse):
@@ -271,14 +297,20 @@ def write_report(path, rows):
 
 
 def upsert_shared_scores(path, rows):
-    existing = []
+    """Merge rows keyed by (Model, Band); new rows replace matching keys."""
+    updates = {(row[0], row[1]): row for row in rows}
+    merged = []
     if os.path.exists(path):
         with open(path, newline="") as handle:
             reader = csv.DictReader(handle)
             for row in reader:
-                if row.get("Model") != MODEL_NAME:
-                    existing.append([row.get(column, "") for column in SCORE_COLUMNS])
-    write_report(path, existing + rows)
+                key = (row.get("Model", ""), row.get("Band", ""))
+                if key in updates:
+                    merged.append(updates.pop(key))
+                else:
+                    merged.append([row.get(column, "") for column in SCORE_COLUMNS])
+    merged.extend(updates.values())
+    write_report(path, merged)
 
 
 def run_range(train_dir, valid_dir, indexes, output_dir, seed):
@@ -291,8 +323,9 @@ def run_range(train_dir, valid_dir, indexes, output_dir, seed):
     if DEVICE.type == "cuda":
         torch.cuda.empty_cache()
 
-    fine = denoising_score(output_dir, written, coarse=False)
-    coarse = denoising_score(output_dir, written, coarse=True)
+    raw_files = [file_name("validation", i) for i in indexes]
+    fine = denoising_score(output_dir, written, False, valid_dir, raw_files)
+    coarse = denoising_score(output_dir, written, True, valid_dir, raw_files)
     log(f"files {indexes[0]}-{indexes[-1]} | Fine Score {fine:.6f} | Coarse Score {coarse:.6f}")
     return n_params, sampling_frequency, fine, coarse
 
