@@ -82,3 +82,87 @@ Dark matter makes up approximately 85\% of total matter in our universe, yet it 
 
 ## License
 Both the TIDMAD dataset and the associated software in this repository are licensed under the [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) license
+
+---
+
+# Project Additions
+
+Everything below this line was added on top of the original TIDMAD repository. The original instructions above are unchanged.
+
+## Overview
+
+| File | What it does |
+| --- | --- |
+| `train_validate_punet.py` | Trains PUNet, denoises the matching validation files, and scores them in one run |
+| `train_validate_fcnet.py` | Same pipeline for FCNet (the `AE` model in `network.py`) |
+| `train_validate_rnn.py` | Same pipeline for the RNN (`RNNSeq2Seq` in `network.py`) |
+| `train_wavenet.py` | Trains WaveNet without frequency splitting and can resume from a checkpoint |
+| `wavenet_batch_inference.py` | Denoises validation files with a WaveNet checkpoint |
+| `report_1_visualizations.ipynb` | Bar chart of fine and coarse scores by band, read from `scores.csv` |
+| `scores.csv` | Shared score table that every `train_validate_*` script updates |
+| `punet_output/csv/scores.csv`, `fcnet_output/csv/scores.csv` | Per-model copies of the scores |
+| `images/first_scores_plot.png` | Saved output of the visualization notebook |
+
+## Train, Validate, and Score: `train_validate_[punet/fcnet/rnn].py`
+
+These three scripts run steps 3–5 of the original pipeline (train → inference → benchmark) in a single command for one model.
+
+```
+python train_validate_punet.py [train_dir] [valid_dir] [file_range] [options]
+python train_validate_fcnet.py [train_dir] [valid_dir] [file_range] [options]
+python train_validate_rnn.py   [train_dir] [valid_dir] [file_range] [options]
+```
+
+**Arguments**
+* `train_dir`: folder that holds `abra_training_00{##}.h5`.
+* `valid_dir`: folder that holds `abra_validation_00{##}.h5`.
+* `file_range` (optional): inclusive file numbers such as `10-15`. If you leave it out, the script runs the four frequency bands `0-3`, `4-9`, `10-14`, and `15-19` one after another and writes a score row for each.
+* `--output_dir, -o`: where models, denoised files, and the per-model score CSV go. Defaults: `punet_output`, `fcnet_output`, `rnn_output`.
+* `--seed`: RNG seed, default `42`. Each band uses `seed + band start`. All three scripts use the same seed, so every model trains on the same randomly chosen windows and the scores are directly comparable.
+* `--scores_csv`: shared score table, default `scores.csv`. Each run replaces only its own model's rows and keeps the other models' rows.
+* `--infer_batch` (RNN only): windows per inference batch, default `25`. Lower it if the GPU runs out of memory.
+
+**What happens in a run**
+1. **Training:** follows `train.py` (40,000-sample segments, a random 1/10 of the windows per file, a new Adam optimizer for every file, learning rate 5e-4). A new network starts at each frequency-split boundary (0, 4, 10, 15) that falls inside the range.
+   * PUNet and RNN are classifiers trained with `FocalLoss1D` on 256 ADC classes.
+   * FCNet is a regression model trained with `SmoothL1Loss`. Its output is rounded and clipped to 0–255. Each FCNet has about 323M parameters, so finished networks are moved to the CPU between uses to free GPU memory.
+2. **Models saved:** to `[output_dir]/[PUNet/FCNet/RNN]_[start]_[end].pth`. These names match what `inference.py` loads.
+3. **Inference:** each validation file is denoised into `[output_dir]/abra_validation_denoised_[punet/fcnet/rnn]_00{##}.h5`.
+4. **Scoring:** fine and coarse denoising scores are computed with the same formula as `benchmark.py`, using float64 throughout so a tiny noise floor isn't rounded to zero and the SNR doesn't come out as infinity.
+5. **Results:** written to `[output_dir]/csv/scores.csv` and merged into the shared `scores.csv`, with the columns `Model, Band, Segment Size, FS, Parameters, Fine Score, Coarse Score`.
+
+**Requirements:** a CUDA GPU (the scripts exit if none is found). The RNN is slow to train because its LSTM steps through all 40,000 samples of each window in order.
+
+**Examples**
+```
+python train_validate_punet.py training validation          # all four bands
+python train_validate_fcnet.py training validation 0-19     # one network per split, scored together
+python train_validate_rnn.py   training validation 10-15 --infer_batch 5
+```
+
+## WaveNet: `train_wavenet.py` and `wavenet_batch_inference.py`
+
+These are early WaveNet scripts and don't follow the `train_validate_*` layout yet.
+
+**`train_wavenet.py`** is a modified copy of `train.py`. It takes the same arguments (`-d`, `-m`, `-w`). Run it with `-m wavenet`. Differences from `train.py`:
+* No frequency splitting: one network is trained on files 0–19 and saved as `WaveNet_0_20.pth`.
+* Training file `0001` is skipped because it's corrupted.
+* After each file, it saves the weights, optimizer state, and next file number to `wavenet_progress.pth`. If that checkpoint exists when the script starts, training picks up from the saved file.
+* A single Adam optimizer is kept across files instead of a new one per file.
+
+```
+python train_wavenet.py -d [training_dir] -m wavenet
+```
+
+**`wavenet_batch_inference.py`** loads `wavenet_progress.pth` and denoises validation files 4–19 into `abra_validation_denoised_wavenet_test_00{##}.h5`. It takes no arguments yet, so before you run it, be aware that:
+* The validation folder is hardcoded (`/home/bscruz/teams/d02/validation/`). Change `source` to point at your own data.
+* Only the first 100,000,000 samples (10 seconds) of each file are processed. That's enough for a quick check, not for a full benchmark run.
+* The output names end in `_wavenet_test_`, so rename them to `abra_validation_denoised_wavenet_00{##}.h5` before you run `benchmark.py -m wavenet` on them.
+
+## Score Visualization: `report_1_visualizations.ipynb`
+
+This notebook reads `scores.csv` and draws a grouped bar chart of fine and coarse scores for each band and each model. The saved output is `images/first_scores_plot.png`.
+
+<img width="600" alt="first_scores_plot" src="images/first_scores_plot.png">
+
+**Note:** the colors in the notebook are set only for PUNet and FCNet. Once RNN rows are in `scores.csv`, add `("RNN", "Fine Score")` and `("RNN", "Coarse Score")` entries to the `colors` dict, otherwise the plotting cell raises a `KeyError`.
