@@ -64,30 +64,29 @@ def GetAveragePSDfromTS(file_path, files, ch, start = 0, N=1000000, length_sec =
         logging.info("Retrieved data from h5.")
 
         scaling = np.float32(volt_range/(2*128.0))
-        TS = np.array(data['timeseries'], dtype= np.float32)*scaling
-        logging.info("Retrieved time series.")
-        
-        if len(interfile_data) > 0:
-            logging.info('There is remaining data from the previous file.')
-            np.append(TS, interfile_data)
+        dset = data['timeseries']
+        n_samples = int(dset.shape[0])
+        logging.info("Retrieved time series of length "+str(n_samples))
 
         dt = 1.0/data.attrs['sampling_frequency']
         
         if(length_sec == 0):
-            num_full_chunks = np.floor(len(TS)/N).astype(int)
+            num_full_chunks = int(np.floor(n_samples/N))
         else:
-            num_full_chunks = np.floor((length_sec/dt)/N).astype(int)
-            if np.floor(len(TS)/N).astype(int) < num_full_chunks:
-                num_full_chunks = np.floor(len(TS)/N).astype(int)
+            num_full_chunks = int(np.floor((length_sec/dt)/N))
+            if int(np.floor(n_samples/N)) < num_full_chunks:
+                num_full_chunks = int(np.floor(n_samples/N))
                 logging.warning("You inputted a TS length greater out of bounds for the file inputted.")
             
         logging.info('There are '+str(num_full_chunks)+ ' chunks in the file')
         
         for psdnum in range(0, num_full_chunks):
             logging.info('Starting '+str(psdnum)+ '/'+str(num_full_chunks)+' chunk')
-            ts_chunk = TS[int(start+psdnum*N):int(start+(psdnum+1)*N)]
+            a = int(start+psdnum*N)
+            b = int(start+(psdnum+1)*N)
+            ts_chunk = np.asarray(dset[a:b], dtype=np.float32)*scaling
 
-            psd_chunk = dt/N*(abs(np.fft.rfft(ts_chunk.reshape(len(ts_chunk)//N,N)))**2).sum(0)[1:]
+            psd_chunk = dt/N*(abs(np.fft.rfft(ts_chunk))**2)[1:]
             
             logging.info('Produced PSD')
             psd_sum = np.add(psd_sum, psd_chunk)
@@ -95,9 +94,7 @@ def GetAveragePSDfromTS(file_path, files, ch, start = 0, N=1000000, length_sec =
             
             del psd_chunk
             del ts_chunk
-        if(num_full_chunks > len(TS)/N):
-            interfile_data = TS[startnum_full_chunks*N:]
-            logging.info('There is a leftover chunk of length '+ len(interfile_data))
+        data.file.close()
 
     freq_array = np.linspace(0,5*1e6,int(N/2))
     psd_ave = psd_sum/total_psds
@@ -378,8 +375,28 @@ def read_file_names(file_path):
         file_names = file.readlines()
         
         # Remove whitespace characters like '\n' at the end of each line
-        file_names = [file_name.strip() for file_name in file_names]
+        file_names = [file_name.strip() for file_name in file_names if file_name.strip()]
     return file_names
+
+def fraction_arg(value):
+    text = str(value).strip()
+    if "/" in text:
+        num, den = text.split("/", 1)
+        value = float(num) / float(den)
+    else:
+        value = float(text)
+    if not 0 < value <= 1:
+        raise argparse.ArgumentTypeError("fraction must be in (0, 1]")
+    return value
+
+def sample_files(file_names, fraction, seed):
+    """Random subset of the input files. 1/6 of 208 files keeps 34."""
+    if fraction == 1:
+        return list(file_names)
+    rng = np.random.default_rng(seed)
+    k = max(1, int(len(file_names) * fraction))
+    chosen = np.sort(rng.choice(len(file_names), size=k, replace=False))
+    return [file_names[int(i)] for i in chosen]
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Run full axion analysis on data.")
@@ -387,12 +404,26 @@ if __name__ == "__main__":
     parser.add_argument("files", type=str, help=".txt file containing all of the .h5 file names. Or, if psd averaging has been done, the .npy file containing [freq, pwr].")
     parser.add_argument("out", type=str, help="file name for output brazil band plot. Plot will be saved as '[out].png'. Data will be saved at '[out].csv'")
     parser.add_argument("--level", type=str, help="either 'coarse' or 'fine' for coarse or full axion mass points")
+    parser.add_argument("--fraction", type=fraction_arg, default=1.0, help="Random fraction of the .h5 files to analyze, e.g. 1/6. Default 1.")
+    parser.add_argument("--seed", type=int, default=42, help="RNG seed for --fraction.")
     parser.add_argument("--v", action='store_true', help="verbose option for logger")
     args = parser.parse_args()
     
     if(os.path.splitext(args.files)[1] == ".txt"):
         logging.info("Will compute psd")
         file_names = read_file_names(args.files)
+        if args.fraction < 1:
+            before = len(file_names)
+            file_names = sample_files(file_names, args.fraction, args.seed)
+            sample_list = str(args.out) + "_sample.txt"
+            with open(sample_list, "w") as handle:
+                handle.write("\n".join(file_names) + "\n")
+            print(
+                f"limit uses a random {args.fraction:.6f} of the files: "
+                f"{len(file_names)}/{before}, seed {args.seed}",
+                flush=True,
+            )
+            print("sample written to " + sample_list, flush=True)
         logging.info('Running analysis over ' + str(file_names))
     elif(os.path.splitext(args.files)[1] == ".npy"):
         logging.info("Will NOT compute psd")

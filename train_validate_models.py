@@ -140,14 +140,14 @@ def count_params(model_key):
     return n
 
 
-def load_pair(path, random_index, input_size):
+def load_pair(path, random_index, input_size, sample_size=SAMPLE_SIZE):
     with h5py.File(path, "r") as handle:
         fs = int(handle["timeseries"]["channel0001"].attrs["sampling_frequency"])
         selected = []
         for name in ("channel0001", "channel0002"):
             raw = np.asarray(handle["timeseries"][name]["timeseries"][:MAX_INDEX])
-            usable = len(raw) - (len(raw) % (SAMPLE_SIZE * input_size))
-            windows = raw[:usable].reshape(-1, SAMPLE_SIZE, input_size)[:, random_index]
+            usable = len(raw) - (len(raw) % (sample_size * input_size))
+            windows = raw[:usable].reshape(-1, sample_size, input_size)[:, random_index]
             shifted = windows.astype(np.int16)
             shifted += 128
             selected.append(shifted)
@@ -162,7 +162,7 @@ def save_model(model, model_key, start, end, output_dir):
     log(f"saved {path}")
 
 
-def train_deep(model_key, train_dir, indexes, output_dir, frequency_split):
+def train_deep(model_key, train_dir, indexes, output_dir, frequency_split, sample_size=SAMPLE_SIZE):
     input_size = segment_size(model_key)
     models = {}
     model = None
@@ -189,13 +189,16 @@ def train_deep(model_key, train_dir, indexes, output_dir, frequency_split):
             log(f"missing {os.path.basename(path)}, skipping")
             continue
 
-        random_index = np.random.randint(SAMPLE_SIZE)
-        sampling_frequency, noisy, clean = load_pair(path, random_index, input_size)
+        random_index = np.random.randint(sample_size)
+        sampling_frequency, noisy, clean = load_pair(path, random_index, input_size, sample_size)
         order = np.random.permutation(len(noisy))
         trained_any = True
         optimizer = torch.optim.Adam(model.parameters(), lr=0.0005)
         model.train()
         log(f"training {os.path.basename(path)} on {len(order)} windows | seed windows idx={random_index}")
+        # Full runs log every 500 steps. Shorter subsamples log every 50 so a 500-window file is visible.
+        log_every = 500 if sample_size == SAMPLE_SIZE else 50
+        log_phase = 50 if sample_size == SAMPLE_SIZE else 0
         for step, row in enumerate(order):
             input_seq = torch.from_numpy(noisy[row]).unsqueeze(0).to(DEVICE).int()
             target_seq = torch.from_numpy(clean[row]).unsqueeze(0).to(DEVICE).long()
@@ -203,7 +206,7 @@ def train_deep(model_key, train_dir, indexes, output_dir, frequency_split):
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
-            if step % 500 == 50:
+            if step % log_every == log_phase:
                 log(f"Epoch: {ifile} | Batch: {step} | Loss: {loss.item():.4f}")
         del noisy, clean, optimizer
         free_device_memory()
@@ -323,7 +326,7 @@ def probe_infer_batch(model, model_key, input_size, desired):
     raise SystemExit(f"unable to fit {model_key} inference even at batch=2")
 
 
-def denoise_deep(model_key, valid_dir, indexes, models, output_dir, input_size):
+def denoise_deep(model_key, valid_dir, indexes, models, output_dir, input_size, second_stride=1):
     written = []
     # cuDNN LSTM can flip rare near-tie argmaxes across batch sizes; keep it off for RNN.
     cudnn_was_enabled = torch.backends.cudnn.enabled
@@ -337,10 +340,31 @@ def denoise_deep(model_key, valid_dir, indexes, models, output_dir, input_size):
         batch = probe_infer_batch(first_model, model_key, input_size, batch)
         step = batch * input_size
         label = MODEL_LABELS[model_key].lower()
-        # Complete denoised files are ~4 GB; skip them so crashes can resume.
-        min_complete_bytes = 3_500_000_000
+        kept_seconds = list(range(0, SECONDS_PER_FILE, second_stride))
+        if not kept_seconds:
+            raise SystemExit(f"second_stride {second_stride} keeps no seconds")
+        # Full files are ~4 GB. A packed subsample is two int8 channels of the kept seconds.
+        if second_stride == 1:
+            min_complete_bytes = 3_500_000_000
+        else:
+            min_complete_bytes = int(0.9 * 2 * len(kept_seconds) * N_PER_SEC)
+            log(
+                f"denoising seconds {kept_seconds[0]}..{kept_seconds[-1]} "
+                f"step {second_stride} ({len(kept_seconds)} s/file)"
+            )
         use_pinned = DEVICE.type == "cuda"
         host_buf = torch.empty(batch, input_size, dtype=torch.long, pin_memory=use_pinned)
+
+        def write_windows(model, noisy, clean, dest_d, dest_i, dest_at):
+            n_win = len(noisy) // input_size
+            view = host_buf[:n_win]
+            view.numpy()[:] = noisy.reshape(n_win, input_size)
+            xb = view.to(DEVICE, non_blocking=use_pinned)
+            out = model(xb).argmax(dim=1).cpu().numpy().reshape(-1)
+            span = n_win * input_size
+            dest_d[dest_at:dest_at + span] = np.int8(out - 128)
+            dest_i[dest_at:dest_at + span] = np.int8(clean - 128)
+            return span
 
         with torch.inference_mode():
             for ifile in indexes:
@@ -359,26 +383,41 @@ def denoise_deep(model_key, valid_dir, indexes, models, output_dir, input_size):
 
                 model = model_for(models, ifile)
                 log(f"denoising {os.path.basename(src)} (batch={batch})")
-                denoised = np.empty(MAX_INDEX, dtype=np.int8)
-                injected = np.empty(MAX_INDEX, dtype=np.int8)
                 with h5py.File(src, "r") as handle:
                     noisy_ds = handle["timeseries"]["channel0001"]["timeseries"]
                     clean_ds = handle["timeseries"]["channel0002"]["timeseries"]
-                    length = min(MAX_INDEX, len(noisy_ds), len(clean_ds))
-                    length -= length % step
-                    for start in tqdm(range(0, length, step), desc=os.path.basename(src)):
-                        noisy = np.asarray(noisy_ds[start:start + step], dtype=np.int16)
-                        clean = np.asarray(clean_ds[start:start + step], dtype=np.int16)
-                        noisy = noisy + 128
-                        clean = clean + 128
-                        host_buf.numpy()[:] = noisy.reshape(batch, input_size)
-                        xb = host_buf.to(DEVICE, non_blocking=use_pinned)
-                        out = model(xb).argmax(dim=1).cpu().numpy().reshape(-1)
-                        denoised[start:start + step] = np.int8(out - 128)
-                        injected[start:start + step] = np.int8(clean - 128)
-                create_abra_file(dst, denoised[:length], injected[:length], indexed=False)
+                    if second_stride == 1:
+                        denoised = np.empty(MAX_INDEX, dtype=np.int8)
+                        injected = np.empty(MAX_INDEX, dtype=np.int8)
+                        length = min(MAX_INDEX, len(noisy_ds), len(clean_ds))
+                        length -= length % step
+                        for start in tqdm(range(0, length, step), desc=os.path.basename(src)):
+                            noisy = np.asarray(noisy_ds[start:start + step], dtype=np.int16) + 128
+                            clean = np.asarray(clean_ds[start:start + step], dtype=np.int16) + 128
+                            write_windows(model, noisy, clean, denoised, injected, start)
+                        create_abra_file(dst, denoised[:length], injected[:length], indexed=False)
+                        del denoised, injected
+                    else:
+                        packed = len(kept_seconds) * N_PER_SEC
+                        denoised = np.empty(packed, dtype=np.int8)
+                        injected = np.empty(packed, dtype=np.int8)
+                        for packed_i, second in enumerate(tqdm(kept_seconds, desc=os.path.basename(src))):
+                            src_at = second * N_PER_SEC
+                            dest_at = packed_i * N_PER_SEC
+                            offset = 0
+                            while offset < N_PER_SEC:
+                                n_win = min(batch, (N_PER_SEC - offset) // input_size)
+                                if n_win <= 0:
+                                    raise SystemExit(
+                                        f"input size {input_size} does not divide a {N_PER_SEC}-sample second"
+                                    )
+                                span = n_win * input_size
+                                noisy = np.asarray(noisy_ds[src_at + offset:src_at + offset + span], dtype=np.int16) + 128
+                                clean = np.asarray(clean_ds[src_at + offset:src_at + offset + span], dtype=np.int16) + 128
+                                offset += write_windows(model, noisy, clean, denoised, injected, dest_at + offset)
+                        create_abra_file(dst, denoised, injected, indexed=False)
+                        del denoised, injected
                 written.append(os.path.basename(dst))
-                del denoised, injected
                 free_device_memory()
     finally:
         torch.backends.cudnn.enabled = cudnn_was_enabled
@@ -442,7 +481,66 @@ def calibrated_score(lam_den, lam_raw):
     return 1.0 + math.log(lam_den / lam_raw) / math.log(SCORE_BASE)
 
 
-def denoising_score(denoised_dir, denoised_files, coarse, raw_dir, raw_files):
+def psd_at_second(path, channel, second):
+    start_index = N_PER_SEC * second
+    with h5py.File(path, "r") as handle:
+        group = handle["timeseries"]["channel0001"]
+        data = handle["timeseries"][f"channel000{channel}"]["timeseries"][start_index:start_index + N_PER_SEC]
+        if len(data) != N_PER_SEC:
+            raise SystemExit(f"{os.path.basename(path)} second {second} has {len(data)} samples")
+        scaling = float(group.attrs["voltage_range_mV"]) / (2 * 128.0)
+        series = np.asarray(data, dtype=np.float64) * scaling
+        dt = 1.0 / float(group.attrs["sampling_frequency"])
+    power = dt / N_PER_SEC * (np.abs(np.fft.rfft(series)) ** 2)[1:]
+    freqs = np.linspace(0, 5e6, N_PER_SEC // 2)
+    return freqs, power
+
+
+def denoising_score_kept(denoised_dir, denoised_files, coarse, raw_dir, raw_files, second_stride):
+    """Score packed denoised files against the original seconds they were drawn from.
+
+    Denoised second k is original second k * second_stride. Raw SQUID is read at that
+    original second so the calibration stays on the same slice.
+    """
+    kept = list(range(0, SECONDS_PER_FILE, second_stride))
+    chosen = kept[::10] if coarse else kept
+    if not chosen:
+        raise SystemExit("no seconds left to score")
+    n = len(chosen) * len(denoised_files)
+    clean_snr = np.zeros(n, dtype=np.float64)
+    denoised_snr = np.zeros(n, dtype=np.float64)
+    raw_snr = np.zeros(n, dtype=np.float64)
+    label = "coarse score" if coarse else "fine score"
+    log(f"{label}: {len(chosen)} seconds/file, stride {second_stride}")
+    row = 0
+    for den_name, raw_name in tqdm(list(zip(denoised_files, raw_files)), desc=label):
+        den_path = os.path.join(denoised_dir, den_name)
+        raw_path = os.path.join(raw_dir, raw_name)
+        for orig_second in chosen:
+            packed_i = kept.index(orig_second)
+            freqs, clean_power = psd_at_second(den_path, 2, packed_i)
+            clean_snr[row], center = signal_to_noise(freqs, clean_power)
+            _, denoised_power = psd_at_second(den_path, 1, packed_i)
+            denoised_snr[row] = signal_to_noise(freqs, denoised_power, center)[0]
+            _, squid_power = psd_at_second(raw_path, 1, orig_second)
+            raw_snr[row] = signal_to_noise(freqs, squid_power, center)[0]
+            row += 1
+    max_clean = np.nanmax(clean_snr)
+    if not np.isfinite(max_clean) or max_clean <= 0:
+        raise SystemExit("clean SNR is non-positive; cannot compute denoising score")
+    weights = clean_snr / max_clean
+    lam_den = weighted_lambda(weights, denoised_snr)
+    lam_raw = weighted_lambda(weights, raw_snr)
+    score = calibrated_score(lam_den, lam_raw)
+    log(f"{label}: Lambda_den={lam_den:.6g} Lambda_raw={lam_raw:.6g} score={score:.6f}")
+    return score
+
+
+def denoising_score(denoised_dir, denoised_files, coarse, raw_dir, raw_files, second_stride=1):
+    if second_stride != 1:
+        return denoising_score_kept(
+            denoised_dir, denoised_files, coarse, raw_dir, raw_files, second_stride
+        )
     n = SECONDS_PER_FILE * len(denoised_files)
     if coarse:
         n //= 10
@@ -533,7 +631,19 @@ def load_existing_models(model_key, indexes, output_dir, frequency_split):
     return models, n_params, None, input_size
 
 
-def run_range(model_key, train_dir, valid_dir, indexes, output_dir, seed, window_size, savgol_order, infer_only=False):
+def run_range(
+    model_key,
+    train_dir,
+    valid_dir,
+    indexes,
+    output_dir,
+    seed,
+    window_size,
+    savgol_order,
+    infer_only=False,
+    sample_size=SAMPLE_SIZE,
+    second_stride=1,
+):
     set_seed(seed)
     label = MODEL_LABELS[model_key]
     log(f"{label} | files {indexes[0]}-{indexes[-1]} | seed {seed}" + (" | infer_only" if infer_only else ""))
@@ -557,15 +667,17 @@ def run_range(model_key, train_dir, valid_dir, indexes, output_dir, seed, window
                     sampling_frequency = int(handle["timeseries"]["channel0001"].attrs["sampling_frequency"])
         else:
             models, n_params, sampling_frequency, input_size = train_deep(
-                model_key, train_dir, indexes, output_dir, frequency_split
+                model_key, train_dir, indexes, output_dir, frequency_split, sample_size
             )
-        written = denoise_deep(model_key, valid_dir, indexes, models, output_dir, input_size)
+        written = denoise_deep(
+            model_key, valid_dir, indexes, models, output_dir, input_size, second_stride
+        )
         del models
         free_device_memory()
 
     raw_files = [file_name("validation", i) for i in indexes]
-    fine = denoising_score(output_dir, written, False, valid_dir, raw_files)
-    coarse = denoising_score(output_dir, written, True, valid_dir, raw_files)
+    fine = denoising_score(output_dir, written, False, valid_dir, raw_files, second_stride)
+    coarse = denoising_score(output_dir, written, True, valid_dir, raw_files, second_stride)
     log(f"{label} | files {indexes[0]}-{indexes[-1]} | Fine {fine:.6f} | Coarse {coarse:.6f}")
     return n_params, sampling_frequency, input_size, fine, coarse
 
@@ -611,7 +723,31 @@ def main():
         action="store_true",
         help="Skip training; load existing .pth checkpoints and resume denoising/scoring.",
     )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Skip training for a band when its checkpoint is already in the output folder.",
+    )
+    parser.add_argument(
+        "--sample_size",
+        type=int,
+        default=SAMPLE_SIZE,
+        help=(
+            "Keep 1/sample_size of the training windows. "
+            f"Default {SAMPLE_SIZE} is 5000 windows/file. The 1-day subsample uses 100 (500 windows/file)."
+        ),
+    )
+    parser.add_argument(
+        "--second_stride",
+        type=int,
+        default=1,
+        help="Denoise and score every Nth second of each validation file. Default 1 keeps all 200 seconds. The 1-day subsample uses 10.",
+    )
     args = parser.parse_args()
+    if args.sample_size < 1:
+        raise SystemExit("--sample_size must be >= 1")
+    if not 1 <= args.second_stride <= SECONDS_PER_FILE:
+        raise SystemExit(f"--second_stride must be between 1 and {SECONDS_PER_FILE}")
 
     model_key = args.denoising_model
     label = MODEL_LABELS[model_key]
@@ -619,6 +755,14 @@ def main():
     os.makedirs(output_dir, exist_ok=True)
     require_gpu(model_key in DEEP)
     log(f"shared base seed {args.seed} (band seed = {args.seed} + band_start)")
+    if args.sample_size != SAMPLE_SIZE or args.second_stride != 1:
+        input_size = segment_size(model_key)
+        n_windows = MAX_INDEX // (args.sample_size * input_size)
+        n_seconds = len(range(0, SECONDS_PER_FILE, args.second_stride))
+        log(
+            f"subsample: {n_windows} train windows/file (sample_size={args.sample_size}), "
+            f"{n_seconds} validation seconds/file (stride={args.second_stride})"
+        )
 
     scores_path = os.path.join(output_dir, "csv", "scores.csv")
     local_rows = []
@@ -632,6 +776,10 @@ def main():
         indexes = list(range(start, end + 1))
         # Same scheme as PUNet/FCNet: seed + band_start so windows match across models.
         seed = args.seed + start
+        checkpoint = os.path.join(output_dir, f"{label}_{start}_{end + 1}.pth")
+        band_infer = args.infer_only or (args.resume and os.path.isfile(checkpoint))
+        if band_infer and not args.infer_only:
+            log(f"resume: reusing {os.path.basename(checkpoint)}")
         log(f"=== {label} band {start}-{end} | seed {seed} ===")
         n_params, sampling_frequency, input_size, fine, coarse = run_range(
             model_key,
@@ -642,7 +790,9 @@ def main():
             seed,
             args.window_size,
             args.savgol_order,
-            infer_only=args.infer_only,
+            infer_only=band_infer,
+            sample_size=args.sample_size,
+            second_stride=args.second_stride,
         )
         row = score_row(label, f"{start}-{end}", input_size, sampling_frequency, n_params, fine, coarse)
         local_rows.append(row)

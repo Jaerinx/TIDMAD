@@ -1,0 +1,9 @@
+2026-12-02T15:59:39.5491279-08:00 detached continuer started
+2026-12-02T15:59:39.8366668-08:00 Waiting for in-flight RNN 4-9 pid=32000
+2026-12-02T16:10:12.9563729-08:00 In-flight RNN 4-9 pid=32000 exited
+2026-12-02T16:10:13.3943519-08:00 START RNN_4-9
+device cuda:0 (NVIDIA GeForce RTX 5060 Ti)
+shared base seed 42 (band seed = 42 + band_start)
+=== RNN band 4-9 | seed 46 ===
+RNN | files 4-9 | seed 46
+new RNN for files 4 onward
