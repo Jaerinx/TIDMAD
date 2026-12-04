@@ -3,7 +3,7 @@ $train = "D:\Hieu\DSC Capstone\training"
 $valid = "D:\Hieu\DSC Capstone\validation"
 $seed = 42
 $root = "D:\Hieu\DSC Capstone\TIDMAD"
-$log = Join-Path $root "rnn_resume.log"
+$log = Join-Path $root "results\logs\rnn_resume.log"
 $env:PYTHONUNBUFFERED = "1"
 Set-Location $root
 
@@ -28,20 +28,20 @@ foreach ($proc in $existing) {
     Log "In-flight RNN 4-9 pid=$($proc.ProcessId) exited"
 }
 
-if (-not (Test-Path (Join-Path $root "rnn_output\RNN_4_10.pth"))) {
-    Run-Step "RNN_4-9" "python -u train_validate_models.py `"$train`" `"$valid`" -m rnn 4-9 --seed $seed -o rnn_output --scores_csv scores.csv"
+if (-not (Test-Path (Join-Path $root "outputs\rnn_output\RNN_4_10.pth"))) {
+    Run-Step "RNN_4-9" "python -u train_validate_models.py `"$train`" `"$valid`" -m rnn 4-9 --seed $seed -o outputs\rnn_output --scores_csv results/scores.csv"
 } else {
     Log "RNN_4_10.pth present"
     $missing = @()
     foreach ($i in 4..9) {
-        $f = Join-Path $root ("rnn_output\abra_validation_denoised_rnn_{0:D4}.h5" -f $i)
+        $f = Join-Path $root ("outputs\rnn_output\abra_validation_denoised_rnn_{0:D4}.h5" -f $i)
         if (-not (Test-Path $f) -or ((Get-Item $f).Length -lt 3500000000)) { $missing += $i }
     }
     if ($missing.Count -gt 0) {
-        Run-Step "RNN_4-9_infer" "python -u train_validate_models.py `"$train`" `"$valid`" -m rnn 4-9 --seed $seed -o rnn_output --scores_csv scores.csv --infer_only"
+        Run-Step "RNN_4-9_infer" "python -u train_validate_models.py `"$train`" `"$valid`" -m rnn 4-9 --seed $seed -o outputs\rnn_output --scores_csv results/scores.csv --infer_only"
     }
 }
 foreach ($band in @("10-14", "15-19")) {
-    Run-Step "RNN_$band" "python -u train_validate_models.py `"$train`" `"$valid`" -m rnn $band --seed $seed -o rnn_output --scores_csv scores.csv"
+    Run-Step "RNN_$band" "python -u train_validate_models.py `"$train`" `"$valid`" -m rnn $band --seed $seed -o outputs\rnn_output --scores_csv results/scores.csv"
 }
 Log "ALL_RNN_DONE"

@@ -368,9 +368,9 @@ def main():
         default=None,
         help="Inclusive file numbers, for example 10-15. Omit to run bands 0-3, 4-9, 10-14, 15-19.",
     )
-    parser.add_argument("--output_dir", "-o", default="fcnet_output", help="Folder for models, denoised files, and the score csv.")
+    parser.add_argument("--output_dir", "-o", default="outputs/fcnet_output", help="Folder for models, denoised files, and the score csv.")
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help=f"RNG seed shared with PUNet (default: {DEFAULT_SEED}).")
-    parser.add_argument("--scores_csv", default="scores.csv", help="Shared scores CSV updated by both models.")
+    parser.add_argument("--scores_csv", default="results/scores.csv", help="Shared scores CSV updated by both models.")
     args = parser.parse_args()
     os.makedirs(args.output_dir, exist_ok=True)
     require_gpu()

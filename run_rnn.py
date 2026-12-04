@@ -5,14 +5,14 @@
 
 Per-band scores follow train_validate_models.py: bands 0-3, 4-9, 10-14, and
 15-19, seed 42 + band start, calibrated so raw SQUID on that band scores 1.
-Those rows are merged into scores.csv.
+Those rows are merged into results/scores.csv.
 
 The paper-style score follows benchmark_paper_style.py: one Fine/Coarse
 log_5.27(Lambda) over validation files 0-19. That row is merged into
-scores_paper_benchmark.csv.
+results/scores_paper_benchmark.csv.
 
 Training and validation files land in data/ (about 82 GB). Denoised files and
-checkpoints land in rnn_output/. A finished band checkpoint is reused on the
+checkpoints land in outputs/rnn_output/. A finished band checkpoint is reused on the
 next run so an interrupted job can continue. Science files are not used.
 """
 
@@ -341,9 +341,9 @@ def main():
 
     import train_validate_models as tvm
 
-    output_dir = os.path.join(ROOT, "rnn_output")
-    scores_csv = os.path.join(ROOT, "scores.csv")
-    paper_csv = os.path.join(ROOT, "scores_paper_benchmark.csv")
+    output_dir = os.path.join(ROOT, "outputs", "rnn_output")
+    scores_csv = os.path.join(ROOT, "results", "scores.csv")
+    paper_csv = os.path.join(ROOT, "results", "scores_paper_benchmark.csv")
 
     log("RNN pipeline")
     log(f"  data: {args.data_dir}")

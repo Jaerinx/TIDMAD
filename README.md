@@ -98,9 +98,9 @@ Everything below this line was added on top of the original TIDMAD repository. T
 | `train_validate_rnn.py` | Same pipeline for the RNN (`RNNSeq2Seq` in `network.py`) |
 | `train_wavenet.py` | Trains WaveNet without frequency splitting and can resume from a checkpoint |
 | `wavenet_batch_inference.py` | Denoises validation files with a WaveNet checkpoint |
-| `report_1_visualizations.ipynb` | Bar chart of fine and coarse scores by band, read from `scores.csv` |
-| `scores.csv` | Shared score table that every `train_validate_*` script updates |
-| `punet_output/csv/scores.csv`, `fcnet_output/csv/scores.csv` | Per-model copies of the scores |
+| `report_1_visualizations.ipynb` | Bar chart of fine and coarse scores by band, read from `results/scores.csv` |
+| `results/scores.csv` | Shared score table that every `train_validate_*` script updates |
+| `outputs/punet_output/csv/scores.csv`, `outputs/fcnet_output/csv/scores.csv` | Per-model copies of the scores |
 | `images/first_scores_plot.png` | Saved output of the visualization notebook |
 
 ## Train, Validate, and Score: `train_validate_[punet/fcnet/rnn].py`
@@ -117,9 +117,9 @@ python train_validate_rnn.py   [train_dir] [valid_dir] [file_range] [options]
 * `train_dir`: folder that holds `abra_training_00{##}.h5`.
 * `valid_dir`: folder that holds `abra_validation_00{##}.h5`.
 * `file_range` (optional): inclusive file numbers such as `10-15`. If you leave it out, the script runs the four frequency bands `0-3`, `4-9`, `10-14`, and `15-19` one after another and writes a score row for each.
-* `--output_dir, -o`: where models, denoised files, and the per-model score CSV go. Defaults: `punet_output`, `fcnet_output`, `rnn_output`.
+* `--output_dir, -o`: where models, denoised files, and the per-model score CSV go. Defaults: `outputs/punet_output`, `outputs/fcnet_output`, `outputs/rnn_output`.
 * `--seed`: RNG seed, default `42`. Each band uses `seed + band start`. All three scripts use the same seed, so every model trains on the same randomly chosen windows and the scores are directly comparable.
-* `--scores_csv`: shared score table, default `scores.csv`. Each run replaces only its own model's rows and keeps the other models' rows.
+* `--scores_csv`: shared score table, default `results/scores.csv`. Each run replaces only its own model's rows and keeps the other models' rows.
 * `--infer_batch` (RNN only): windows per inference batch, default `25`. Lower it if the GPU runs out of memory.
 
 **What happens in a run**
@@ -129,7 +129,7 @@ python train_validate_rnn.py   [train_dir] [valid_dir] [file_range] [options]
 2. **Models saved:** to `[output_dir]/[PUNet/FCNet/RNN]_[start]_[end].pth`. These names match what `inference.py` loads.
 3. **Inference:** each validation file is denoised into `[output_dir]/abra_validation_denoised_[punet/fcnet/rnn]_00{##}.h5`.
 4. **Scoring:** fine and coarse denoising scores are computed with the same formula as `benchmark.py`, using float64 throughout so a tiny noise floor isn't rounded to zero and the SNR doesn't come out as infinity.
-5. **Results:** written to `[output_dir]/csv/scores.csv` and merged into the shared `scores.csv`, with the columns `Model, Band, Segment Size, FS, Parameters, Fine Score, Coarse Score`.
+5. **Results:** written to `[output_dir]/csv/scores.csv` and merged into the shared `results/scores.csv`, with the columns `Model, Band, Segment Size, FS, Parameters, Fine Score, Coarse Score`.
 
 **Requirements:** a CUDA GPU (the scripts exit if none is found). The RNN is slow to train because its LSTM steps through all 40,000 samples of each window in order.
 
@@ -161,8 +161,8 @@ python train_wavenet.py -d [training_dir] -m wavenet
 
 ## Score Visualization: `report_1_visualizations.ipynb`
 
-This notebook reads `scores.csv` and draws a grouped bar chart of fine and coarse scores for each band and each model. The saved output is `images/first_scores_plot.png`.
+This notebook reads `results/scores.csv` and draws a grouped bar chart of fine and coarse scores for each band and each model. The saved output is `images/first_scores_plot.png`.
 
 <img width="600" alt="first_scores_plot" src="images/first_scores_plot.png">
 
-**Note:** the colors in the notebook are set only for PUNet and FCNet. Once RNN rows are in `scores.csv`, add `("RNN", "Fine Score")` and `("RNN", "Coarse Score")` entries to the `colors` dict, otherwise the plotting cell raises a `KeyError`.
+**Note:** the colors in the notebook are set only for PUNet and FCNet. Once RNN rows are in `results/scores.csv`, add `("RNN", "Fine Score")` and `("RNN", "Coarse Score")` entries to the `colors` dict, otherwise the plotting cell raises a `KeyError`.

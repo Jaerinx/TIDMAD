@@ -6,7 +6,7 @@ from PlotFuncs_TIDMAD import FigSetup, AxionPhoton, MySaveFig, line_background
 
 raw_ABRA_limit_file = "limit_data/TIDMAD_raw_limits_sampled.csv"
 denoised_ABRA_limit_file = "limit_data/TIDMAD_denoised_FCNet_limits.csv"
-fig_name = "AxionPhoton_sampled"
+fig_name = "results/figures/AxionPhoton_sampled"
 
 fig, ax = FigSetup(Shape="Rectangular", ylab=r"$|g_{a\gamma\gamma}|$ [GeV$^{-1}$]", mathpazo=True)
 

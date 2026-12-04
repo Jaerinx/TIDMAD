@@ -313,9 +313,9 @@ def main():
         default=None,
         help="Inclusive file numbers, for example 10-15. Omit to run bands 0-3, 4-9, 10-14, 15-19.",
     )
-    parser.add_argument("--output_dir", "-o", default="rnn_output", help="Folder for denoised files and the score csv.")
+    parser.add_argument("--output_dir", "-o", default="outputs/rnn_output", help="Folder for denoised files and the score csv.")
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help=f"RNG seed shared with PUNet and FCNet (default: {DEFAULT_SEED}).")
-    parser.add_argument("--scores_csv", default="scores.csv", help="Shared scores CSV updated by every model.")
+    parser.add_argument("--scores_csv", default="results/scores.csv", help="Shared scores CSV updated by every model.")
     parser.add_argument("--infer_batch", type=int, default=INFER_BATCH, help=f"Windows per inference batch; lower it if the GPU runs out of memory (default: {INFER_BATCH}).")
     args = parser.parse_args()
     os.makedirs(args.output_dir, exist_ok=True)

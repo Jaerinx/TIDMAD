@@ -62,6 +62,15 @@ MODEL_LABELS = {
     "wavenet": "WaveNet",
     "rnn": "RNN",
 }
+OUTPUT_DIRS = {
+    "baseline": os.path.join("outputs", "fourier_output"),
+    "mavg": os.path.join("outputs", "mavg_output"),
+    "savgol": os.path.join("outputs", "sgfilter_output"),
+    "punet": os.path.join("outputs", "punet_output"),
+    "transformer": os.path.join("outputs", "transformer_output"),
+    "wavenet": os.path.join("outputs", "wavenet_output"),
+    "rnn": os.path.join("outputs", "rnn_output"),
+}
 WHOLE_DATASET_MODELS = {"baseline", "mavg", "savgol", "wavenet"}
 
 
@@ -715,7 +724,7 @@ def main():
         default=DEFAULT_SEED,
         help=f"Shared RNG seed for all models (default: {DEFAULT_SEED}). Band runs use seed+band_start.",
     )
-    parser.add_argument("--scores_csv", default="scores.csv", help="Shared scores CSV.")
+    parser.add_argument("--scores_csv", default="results/scores.csv", help="Shared scores CSV.")
     parser.add_argument("--window_size", type=int, default=100, help="Window for mavg/savgol.")
     parser.add_argument("--savgol_order", type=int, default=11, help="Polynomial order for savgol.")
     parser.add_argument(
@@ -751,7 +760,7 @@ def main():
 
     model_key = args.denoising_model
     label = MODEL_LABELS[model_key]
-    output_dir = args.output_dir or f"{label.lower()}_output"
+    output_dir = args.output_dir or OUTPUT_DIRS[model_key]
     os.makedirs(output_dir, exist_ok=True)
     require_gpu(model_key in DEEP)
     log(f"shared base seed {args.seed} (band seed = {args.seed} + band_start)")

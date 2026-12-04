@@ -5,7 +5,7 @@ Matches TIDMAD Appendix A + benchmark.py usage: frequency-split models are appli
 per file range during inference; scoring is a single pass over the stitched
 denoised validation set. Raw SQUID is included so score(raw) ~= 1.
 
-Writes scores_paper_benchmark.csv (does not touch scores.csv).
+Writes results/scores_paper_benchmark.csv (does not touch results/scores.csv).
 """
 
 from __future__ import annotations
@@ -42,14 +42,14 @@ COLUMNS = [
 MODEL_SPECS = [
     # name, output_dir, filename tag, segment_size, n_params
     ("Raw", None, None, "", 0),
-    ("FourierAvg", "fourier_output", "fourieravg", 10_000_000, 0),
-    ("MovingAvg", "mavg_output", "movingavg", 1_000_000, 0),
-    ("SGFilter", "sgfilter_output", "sgfilter", 1_000_000, 0),
-    ("FCNet", "fcnet_output", "fcnet", 40_000, 323_280_840),
-    ("PUNet", "punet_output", "punet", 40_000, 6_968_008),
-    ("Transformer", "transformer_output", "transformer", 20_000, 42_048),
-    ("WaveNet", "wavenet_output", "wavenet", 40_000, 302_784),
-    ("RNN", "rnn_output", "rnn", 40_000, 1_974_528),
+    ("FourierAvg", "outputs/fourier_output", "fourieravg", 10_000_000, 0),
+    ("MovingAvg", "outputs/mavg_output", "movingavg", 1_000_000, 0),
+    ("SGFilter", "outputs/sgfilter_output", "sgfilter", 1_000_000, 0),
+    ("FCNet", "outputs/fcnet_output", "fcnet", 40_000, 323_280_840),
+    ("PUNet", "outputs/punet_output", "punet", 40_000, 6_968_008),
+    ("Transformer", "outputs/transformer_output", "transformer", 20_000, 42_048),
+    ("WaveNet", "outputs/wavenet_output", "wavenet", 40_000, 302_784),
+    ("RNN", "outputs/rnn_output", "rnn", 40_000, 1_974_528),
 ]
 
 
@@ -190,7 +190,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Paper-style full validation (0-19) denoising benchmark.")
     parser.add_argument("--valid_dir", default=r"D:\Hieu\DSC Capstone\validation")
     parser.add_argument("--root", default=r"D:\Hieu\DSC Capstone\TIDMAD")
-    parser.add_argument("--out", default="scores_paper_benchmark.csv")
+    parser.add_argument("--out", default="results/scores_paper_benchmark.csv")
     parser.add_argument("--wait_minutes", type=int, default=180, help="Wait for incomplete models.")
     parser.add_argument("--wait_transformer_minutes", type=int, default=None, help=argparse.SUPPRESS)
     parser.add_argument("--coarse_only", action="store_true", help="Skip fine scan (faster).")
