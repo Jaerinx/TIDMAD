@@ -2,6 +2,7 @@ __pycache__/
 *.py[cod]
 *.h5
 *.pth
+*.npy
 .DS_Store
 *.egg-info/
 .venv/
